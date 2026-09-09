@@ -32,7 +32,7 @@
     <key>NSHighResolutionCapable</key>
     <false/>
     <key>NSHumanReadableCopyright</key>
-    <string>Personal project.</string>
+    <string>Copyright (c) 2026 watermark_hd. MIT License.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
