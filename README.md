@@ -77,7 +77,7 @@ and `unzip`, both shipped with Tiger.
   preview. With no argument it runs as a background agent (`LSUIElement`, no Dock
   icon).
 - The agent installs a `CGEventTap` (`kCGSessionEventTap`, head-insert) and, only
-  while the Finder is frontmost or a preview is showing, swallows a bare Space and
+  while the Finder (and no text field in it) or the preview itself has focus, swallows a bare Space and
   asks the Finder for its selection via `NSAppleScript`.
 - The tap is enabled/disabled based on which app is frontmost. Left always on,
   an active tap makes the Window Server finalise key events through the
@@ -123,9 +123,9 @@ readable by Tiger's Finder (the icon shows up blank).
 
 ## Limitations
 
-- Pressing Space while inline-renaming a file in the Finder previews instead of
-  typing a space — there is no way to see the Finder's edit state from another
-  process. Esc undoes it.
+- v0.6 and earlier preview instead of typing a space when you press Space while
+  renaming a file in the Finder. Later versions ask the Accessibility API what
+  has keyboard focus, and leave Space alone while you are editing text.
 - Arrow keys always step through files in **name order** (numeric-aware, so
   `2.jpg` comes before `10.jpg`) — the same order as a Finder window sorted or
   arranged by Name. It does **not** know about Icon view's on-screen layout: if

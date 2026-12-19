@@ -585,6 +585,7 @@ static NSString *TQLTextFromOfficeZip(NSString *path)
 - (BOOL)buildTextWindowWithString:(NSString *)text filename:(NSString *)filename;
 - (BOOL)canPreviewPath:(NSString *)path;
 // イベントタップのコールバックから呼ばれる
+- (BOOL)shouldWatchSpaceKey;
 - (BOOL)shouldConsumeSpaceKey;
 - (void)togglePreviewFromSpaceKey;
 - (void)reenableEventTap;
@@ -595,8 +596,9 @@ static NSString *TQLTextFromOfficeZip(NSString *path)
 
 /*
  * 修飾なしのSpaceキーダウンだけを対象にする。
+ *   - Finderで文字を編集中(名前の変更など)  → 素通し(漢字変換や空白の入力)
  *   - Finderが最前面 かつ プレビュー非表示 → 選択ファイルをプレビュー(横取り)
- *   - プレビュー表示中                      → プレビューを閉じる(横取り)
+ *   - Finderか自分が最前面でプレビュー表示中 → プレビューを閉じる(横取り)
  *   - それ以外                              → 素通し(Spaceは通常どおり効く)
  * 実処理(AppleScriptでのFinder選択取得を含む)はメインスレッドに投げ、
  * コールバック自身はすぐ返してイベント配送を止めない。
@@ -1165,12 +1167,70 @@ static void TQLActivateFinderWithoutReopening(void)
     [script executeAndReturnError:NULL];
 }
 
+// プレビューを表示している自分自身が最前面かどうか。
+// kEventAppFrontSwitched の時点では [NSApp isActive] がまだ更新されて
+// いないことがあるので、Process Managerに直接尋ねる。
+- (BOOL)selfIsFrontmost
+{
+    ProcessSerialNumber front, me;
+    Boolean same = false;
+    if (GetFrontProcess(&front) != noErr || GetCurrentProcess(&me) != noErr) {
+        return NO;
+    }
+    return (SameProcess(&front, &me, &same) == noErr && same);
+}
+
+// 最前面のアプリ(Finderを想定)で文字を編集中かどうか。
+// 名前の変更中はフォーカス要素の役割が AXGroup 等から AXTextField に変わる
+// (10.4.11実機で確認、問い合わせは1ms前後)。検索欄や「情報を見る」の
+// コメント欄も同じ判定で拾う。必要な「補助装置にアクセスできるようにする」は
+// イベントタップのために既に有効になっている。
+// 取得に失敗したときは「編集中ではない」とみなす。
+- (BOOL)frontAppIsEditingText
+{
+    ProcessSerialNumber front;
+    pid_t pid = 0;
+    if (GetFrontProcess(&front) != noErr || GetProcessPID(&front, &pid) != noErr) {
+        return NO;
+    }
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (app == NULL) {
+        return NO;
+    }
+    BOOL editing = NO;
+    CFTypeRef focused = NULL;
+    // Finderが固まっていてもキー入力を長く止めないよう、待ち時間を短くする。
+    AXUIElementSetMessagingTimeout(app, 0.3);
+    if (AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute,
+                                      &focused) == kAXErrorSuccess && focused != NULL) {
+        CFTypeRef role = NULL;
+        AXUIElementSetMessagingTimeout((AXUIElementRef)focused, 0.3);
+        if (AXUIElementCopyAttributeValue((AXUIElementRef)focused, kAXRoleAttribute,
+                                          &role) == kAXErrorSuccess && role != NULL) {
+            editing = (CFEqual(role, kAXTextFieldRole)
+                       || CFEqual(role, kAXTextAreaRole)
+                       || CFEqual(role, kAXComboBoxRole));
+            CFRelease(role);
+        }
+        CFRelease(focused);
+    }
+    CFRelease(app);
+    return editing;
+}
+
+// Spaceを監視すべき状況か。プレビューを開いたまま他のアプリへ移った場合は
+// 対象外(そこでの文字入力からSpaceを奪ってしまうため)。
+- (BOOL)shouldWatchSpaceKey
+{
+    return [self finderIsFrontmost] || (_previewVisible && [self selfIsFrontmost]);
+}
+
 - (BOOL)shouldConsumeSpaceKey
 {
-    if (_previewVisible) {
-        return YES;
+    if ([self finderIsFrontmost]) {
+        return ![self frontAppIsEditingText];
     }
-    return [self finderIsFrontmost];
+    return (_previewVisible && [self selfIsFrontmost]);
 }
 
 - (void)togglePreviewFromSpaceKey
@@ -1197,7 +1257,7 @@ static void TQLActivateFinderWithoutReopening(void)
 }
 
 // 前面アプリを定期的に見て、タップの有効/無効を切り替える。
-// 「Finderが最前面 or プレビュー表示中」以外のときはタップを無効にして、
+// 「Finderが最前面 or 自分のプレビューが最前面」以外のときはタップを無効にして、
 // キーイベントがタップを通らないようにする(通ると日本語入力時に
 // Terminal等でSpaceが全角になる副作用があるため)。
 - (void)pollFrontApp:(NSTimer *)timer
@@ -1205,7 +1265,7 @@ static void TQLActivateFinderWithoutReopening(void)
     if (_eventTap == NULL) {
         return;
     }
-    BOOL wantEnabled = (_previewVisible || [self finderIsFrontmost]);
+    BOOL wantEnabled = [self shouldWatchSpaceKey];
     if (wantEnabled != (BOOL)CGEventTapIsEnabled(_eventTap)) {
         CGEventTapEnable(_eventTap, wantEnabled);
     }
